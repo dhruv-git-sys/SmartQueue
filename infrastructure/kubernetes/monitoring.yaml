@@ -1,0 +1,115 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: dashboard, namespace: smartqueue }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: dashboard } }
+  template:
+    metadata: { labels: { app: dashboard } }
+    spec:
+      containers:
+        - name: ui
+          image: smartqueue/dashboard:1.0.0
+          ports: [{ containerPort: 80 }]
+          readinessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /, port: 80 }, periodSeconds: 20 }
+          resources: { requests: { cpu: 50m, memory: 64Mi }, limits: { cpu: 300m, memory: 256Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: dashboard, namespace: smartqueue }
+spec: { selector: { app: dashboard }, ports: [{ port: 80, targetPort: 80 }] }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: smartqueue-prometheus-config, namespace: smartqueue }
+data:
+  prometheus.yml: |
+    global: { scrape_interval: 10s }
+    scrape_configs:
+      - job_name: gateway
+        metrics_path: /actuator/prometheus
+        static_configs: [{ targets: ['gateway:8080'] }]
+      - job_name: order-service
+        metrics_path: /actuator/prometheus
+        static_configs: [{ targets: ['order-service:8081'] }]
+      - job_name: product-service
+        metrics_path: /actuator/prometheus
+        static_configs: [{ targets: ['product-service:8082'] }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: prometheus, namespace: smartqueue }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: prometheus } }
+  template:
+    metadata: { labels: { app: prometheus } }
+    spec:
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.55.1
+          args: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.path=/prometheus"]
+          ports: [{ containerPort: 9090 }]
+          volumeMounts: [{ name: config, mountPath: /etc/prometheus }, { name: data, mountPath: /prometheus }]
+          readinessProbe: { httpGet: { path: /-/ready, port: 9090 }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /-/healthy, port: 9090 }, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 1, memory: 1Gi } }
+      volumes: [{ name: config, configMap: { name: smartqueue-prometheus-config } }, { name: data, persistentVolumeClaim: { claimName: prometheus-data } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: prometheus, namespace: smartqueue }
+spec: { selector: { app: prometheus }, ports: [{ port: 9090, targetPort: 9090 }] }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: smartqueue-grafana-provisioning, namespace: smartqueue }
+data:
+  datasource.yml: |
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus:9090
+        isDefault: true
+  dashboard.yml: |
+    apiVersion: 1
+    providers:
+      - name: SmartQueue
+        orgId: 1
+        folder: SmartQueue
+        type: file
+        options: { path: /var/lib/grafana/dashboards }
+  dashboard.json: |
+    {"id":null,"uid":"smartqueue","title":"SmartQueue Gateway","tags":["smartqueue"],"timezone":"browser","schemaVersion":39,"version":1,"refresh":"5s","panels":[{"id":1,"type":"timeseries","title":"Incoming requests / second","gridPos":{"h":8,"w":12,"x":0,"y":0},"targets":[{"expr":"sum(rate(smartqueue_requests_total[1m])) by (route)","legendFormat":"{{route}}","refId":"A"}]},{"id":2,"type":"timeseries","title":"Downstream latency","gridPos":{"h":8,"w":12,"x":12,"y":0},"targets":[{"expr":"histogram_quantile(0.95, sum(rate(smartqueue_downstream_latency_seconds_bucket[5m])) by (le,route))","legendFormat":"p95 {{route}}","refId":"A"}]},{"id":3,"type":"timeseries","title":"Adaptive route limits","gridPos":{"h":8,"w":24,"x":0,"y":8},"targets":[{"expr":"smartqueue_adaptive_limit","legendFormat":"{{route}}","refId":"A"}]}]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: grafana, namespace: smartqueue }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: grafana } }
+  template:
+    metadata: { labels: { app: grafana } }
+    spec:
+      containers:
+        - name: grafana
+          image: grafana/grafana:11.4.0
+          env:
+            - { name: GF_SECURITY_ADMIN_USER, value: admin }
+            - { name: GF_SECURITY_ADMIN_PASSWORD, valueFrom: { secretKeyRef: { name: smartqueue-secrets, key: GRAFANA_PASSWORD } } }
+            - { name: GF_USERS_ALLOW_SIGN_UP, value: "false" }
+          ports: [{ containerPort: 3000 }]
+          volumeMounts: [{ name: provisioning, mountPath: /etc/grafana/provisioning/datasources/datasource.yml, subPath: datasource.yml }, { name: provisioning, mountPath: /etc/grafana/provisioning/dashboards/smartqueue.yml, subPath: dashboard.yml }, { name: provisioning, mountPath: /var/lib/grafana/dashboards/smartqueue.json, subPath: dashboard.json }, { name: data, mountPath: /var/lib/grafana }]
+          readinessProbe: { httpGet: { path: /api/health, port: 3000 }, periodSeconds: 10 }
+          livenessProbe: { httpGet: { path: /api/health, port: 3000 }, periodSeconds: 20 }
+          resources: { requests: { cpu: 100m, memory: 256Mi }, limits: { cpu: 1, memory: 1Gi } }
+      volumes: [{ name: provisioning, configMap: { name: smartqueue-grafana-provisioning } }, { name: data, persistentVolumeClaim: { claimName: grafana-data } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: grafana, namespace: smartqueue }
+spec: { selector: { app: grafana }, ports: [{ port: 3000, targetPort: 3000 }] }
+

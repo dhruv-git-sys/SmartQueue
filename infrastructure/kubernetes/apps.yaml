@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis, namespace: smartqueue }
+spec:
+  replicas: 1
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4.2-alpine
+          args: ["sh","-c","exec redis-server --appendonly yes --requirepass \"$REDIS_PASSWORD\""]
+          env: [{ name: REDIS_PASSWORD, valueFrom: { secretKeyRef: { name: smartqueue-secrets, key: REDIS_PASSWORD } } }]
+          ports: [{ containerPort: 6379 }]
+          volumeMounts: [{ name: data, mountPath: /data }]
+          resources: { requests: { cpu: 100m, memory: 128Mi }, limits: { cpu: 500m, memory: 512Mi } }
+          readinessProbe: { tcpSocket: { port: 6379 }, initialDelaySeconds: 3, periodSeconds: 5 }
+          livenessProbe: { tcpSocket: { port: 6379 }, initialDelaySeconds: 10, periodSeconds: 10 }
+      volumes: [{ name: data, persistentVolumeClaim: { claimName: redis-data } }]
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis, namespace: smartqueue }
+spec: { selector: { app: redis }, ports: [{ port: 6379, targetPort: 6379 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: order-service, namespace: smartqueue }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: order-service } }
+  template:
+    metadata: { labels: { app: order-service } }
+    spec:
+      containers:
+        - name: app
+          image: smartqueue/order-service:1.0.0
+          ports: [{ containerPort: 8081 }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: 8081 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: 8081 }, periodSeconds: 10 }
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { cpu: 1, memory: 768Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: order-service, namespace: smartqueue }
+spec: { selector: { app: order-service }, ports: [{ port: 8081, targetPort: 8081 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: product-service, namespace: smartqueue }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: product-service } }
+  template:
+    metadata: { labels: { app: product-service } }
+    spec:
+      containers:
+        - name: app
+          image: smartqueue/product-service:1.0.0
+          ports: [{ containerPort: 8082 }]
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: 8082 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: 8082 }, periodSeconds: 10 }
+          resources: { requests: { cpu: 200m, memory: 256Mi }, limits: { cpu: 1, memory: 768Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: product-service, namespace: smartqueue }
+spec: { selector: { app: product-service }, ports: [{ port: 8082, targetPort: 8082 }] }
+---
+apiVersion: apps/v1
+metadata: { name: gateway, namespace: smartqueue }
+kind: Deployment
+spec:
+  replicas: 3
+  selector: { matchLabels: { app: gateway } }
+  template:
+    metadata: { labels: { app: gateway } }
+    spec:
+      containers:
+        - name: app
+          image: smartqueue/gateway:1.0.0
+          ports: [{ containerPort: 8080 }]
+          envFrom: [{ configMapRef: { name: smartqueue-config } }]
+          env:
+            - { name: REDIS_PASSWORD, valueFrom: { secretKeyRef: { name: smartqueue-secrets, key: REDIS_PASSWORD } } }
+            - { name: JWT_SECRET, valueFrom: { secretKeyRef: { name: smartqueue-secrets, key: JWT_SECRET } } }
+          startupProbe: { httpGet: { path: /actuator/health/liveness, port: 8080 }, failureThreshold: 30, periodSeconds: 5 }
+          readinessProbe: { httpGet: { path: /actuator/health/readiness, port: 8080 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /actuator/health/liveness, port: 8080 }, periodSeconds: 10 }
+          resources: { requests: { cpu: 500m, memory: 512Mi }, limits: { cpu: 2, memory: 1536Mi } }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: gateway, namespace: smartqueue }
+spec: { type: ClusterIP, selector: { app: gateway }, ports: [{ port: 8080, targetPort: 8080 }] }
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: gateway, namespace: smartqueue }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: gateway }
+  minReplicas: 3
+  maxReplicas: 10
+  metrics: [{ type: Resource, resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } } }]
+

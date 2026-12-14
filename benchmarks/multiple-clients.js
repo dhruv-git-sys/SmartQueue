@@ -1,0 +1,1 @@
+import http from 'k6/http';import{check}from'k6';export const options={vus:50,duration:'60s'};export default function(){const r=http.get(`${__ENV.BASE_URL||'http://localhost:8080'}/api/products`,{headers:{Authorization:`Bearer ${__ENV.TOKEN||''}`,'X-Client-Test':`client-${__VU%10}`}});check(r,{limited_or_success:x=>(x.status>=200&&x.status<300)||x.status===429});}

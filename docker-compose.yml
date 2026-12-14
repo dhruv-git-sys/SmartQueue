@@ -1,0 +1,74 @@
+name: smartqueue
+services:
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["sh","-c","redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
+    environment: { REDIS_PASSWORD: "${REDIS_PASSWORD:-dev-redis-password}" }
+    volumes: [redis-data:/data]
+    healthcheck: { test: ["CMD-SHELL","redis-cli -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"], interval: 5s, timeout: 3s, retries: 20 }
+    networks: [internal]
+  order-service:
+    build: { context: ., dockerfile: services/order-service/Dockerfile }
+    environment: { SIMULATION_ENABLED: "${SIMULATION_ENABLED:-false}", SIMULATION_TOKEN: "${SIMULATION_TOKEN:-}", SPRING_PROFILES_ACTIVE: "${ORDER_PROFILES:-}" }
+    expose: ["8081"]
+    healthcheck: { test: ["CMD-SHELL","bash -c '</dev/tcp/127.0.0.1/8081'"], interval: 10s, timeout: 3s, retries: 10 }
+    networks: [internal]
+  product-service:
+    build: { context: ., dockerfile: services/product-service/Dockerfile }
+    expose: ["8082"]
+    healthcheck: { test: ["CMD-SHELL","bash -c '</dev/tcp/127.0.0.1/8082'"], interval: 10s, timeout: 3s, retries: 10 }
+    networks: [internal]
+  gateway:
+    build: { context: ., dockerfile: gateway/Dockerfile }
+    environment:
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-dev-redis-password}
+      JWT_SECRET: ${JWT_SECRET:-development-secret-key-change-this-to-32-bytes-minimum}
+      JWT_ISSUER: ${JWT_ISSUER:-smartqueue}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-smartqueue-api}
+      RATE_MODE: ${RATE_MODE:-ADAPTIVE}
+      DASHBOARD_ORIGIN: http://localhost:3001
+      ORDER_SERVICE_URL: http://order-service:8081
+      PRODUCT_SERVICE_URL: http://product-service:8082
+      RATE_FAIL_OPEN: "false"
+
+    depends_on:
+      redis: { condition: service_healthy }
+      order-service: { condition: service_healthy }
+      product-service: { condition: service_healthy }
+    healthcheck: { test: ["CMD-SHELL","bash -c '</dev/tcp/127.0.0.1/8080'"], interval: 10s, timeout: 3s, retries: 15 }
+    networks: [internal]
+  gateway-proxy:
+    image: nginx:1.27.4-alpine
+    ports: ["8080:80"]
+    volumes: ["./infrastructure/docker/gateway-proxy.conf:/etc/nginx/conf.d/default.conf:ro"]
+    depends_on: [gateway]
+    networks: [internal]
+  dashboard:
+    build: ./dashboard
+    ports: ["3001:80"]
+    depends_on: [gateway]
+    networks: [internal]
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.path=/prometheus","--web.enable-lifecycle"]
+    volumes: ["./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro","prometheus-data:/prometheus"]
+    ports: ["9090:9090"]
+    depends_on: [gateway]
+    networks: [internal]
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment: { GF_SECURITY_ADMIN_USER: admin, GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_PASSWORD:-change-this-password}", GF_USERS_ALLOW_SIGN_UP: "false" }
+    volumes: ["grafana-data:/var/lib/grafana","./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro","./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro"]
+    ports: ["3000:3000"]
+    depends_on: [prometheus]
+    networks: [internal]
+networks:
+  internal: { driver: bridge }
+volumes: { redis-data: {}, prometheus-data: {}, grafana-data: {} }
+
+
+
+
+
+

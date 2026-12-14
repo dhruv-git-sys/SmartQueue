@@ -1,0 +1,66 @@
+server:
+  port: 8080
+spring:
+  application.name: smartqueue-gateway
+  data.redis:
+    host: ${REDIS_HOST:localhost}
+    port: ${REDIS_PORT:6379}
+    password: ${REDIS_PASSWORD:}
+    timeout: 2s
+  cloud:
+    gateway:
+      server:
+        webflux:
+          httpclient:
+            connect-timeout: 1000
+            response-timeout: 3s
+          routes:
+            - id: orders
+              uri: ${ORDER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/orders,/api/orders/**
+              filters:
+                - StripPrefix=1
+            - id: dev-simulation
+              uri: ${ORDER_SERVICE_URL:http://localhost:8081}
+              predicates:
+                - Path=/dev/simulation
+            - id: products
+              uri: ${PRODUCT_SERVICE_URL:http://localhost:8082}
+              predicates:
+                - Path=/api/products,/api/products/**
+              filters:
+                - StripPrefix=1
+management:
+  endpoints.web.exposure.include: health,info,prometheus,metrics
+  endpoint.health.probes.enabled: true
+  metrics.distribution.percentiles-histogram.http.server.requests: true
+smartqueue:
+  security:
+    secret: ${JWT_SECRET:dev-only-change-this-secret-key-at-least-32-bytes}
+    issuer: ${JWT_ISSUER:smartqueue}
+    audience: ${JWT_AUDIENCE:smartqueue-api}
+    dashboard-origin: ${DASHBOARD_ORIGIN:http://localhost:3001}
+  rate:
+    mode: ${RATE_MODE:ADAPTIVE}
+    default-rate: ${RATE_PER_SECOND:10}
+    capacity: ${RATE_CAPACITY:20}
+    fixed-route-rate: ${FIXED_ROUTE_RATE:100}
+    fail-open: ${RATE_FAIL_OPEN:false}
+  adaptive:
+    interval-ms: ${ADAPTIVE_INTERVAL_MS:5000}
+    window-ms: 30000
+    min-samples: 20
+    target-p95-ms: 400
+    error-threshold: 0.05
+    minimum-rate: 5
+    maximum-rate: 100
+    additive-step: 5
+    cooldown-ms: 15000
+
+
+
+management.metrics.distribution.percentiles: { smartqueue.downstream.latency: [0.5, 0.95, 0.99] }
+
+
+
